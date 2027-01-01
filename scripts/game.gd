@@ -356,6 +356,10 @@ func _setup_environment() -> void:
 	sun.light_angular_distance = 1.6
 	sun.shadow_bias = 0.03
 	sun.shadow_normal_bias = 1.0
+	# only what is near the player casts into the shadow map: at 110 m every tree and house
+	# in the valley was drawn a second time for a shadow nobody can see at that range
+	# four splits again: a single split spread the shadow map so thin that the tree line
+	# lost its shading across the board, which is visible from the village
 	sun.directional_shadow_max_distance = 110.0
 
 func _spawn_elias() -> void:

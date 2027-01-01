@@ -52,7 +52,8 @@ func _ready() -> void:
 	# one draw call per material instead of one per object: 2,900 draw calls a frame is
 	# what made the web build render a frame every six seconds. The geometry, the
 	# materials and every transform are unchanged, so the picture is the same.
-	_merge_statics.call_deferred()
+	if OS.get_environment("LV_NOMERGE") == "":
+		_merge_statics.call_deferred()
 
 ## A flat, untextured StandardMaterial3D whose colour is all that differs can share a mesh:
 ## the colour goes into vertex colours and everything else becomes a shader uniform. Only
@@ -138,6 +139,10 @@ func _merge_statics() -> void:
 			var use_vc := vc != ""
 			if use_vc:
 				key = vc
+			# split the merge by a 60 m cell so a chunk can be culled by distance: one mesh
+			# for the whole valley can never be skipped, however far away it is
+			var gp := mi.global_position
+			key += "|c%d_%d" % [int(floor(gp.x / 60.0)), int(floor(gp.z / 60.0))]
 			if not groups.has(key):
 				groups[key] = {"mat": mat, "st": SurfaceTool.new(), "n": 0, "vc": use_vc}
 			var st: SurfaceTool = groups[key]["st"]
@@ -210,12 +215,16 @@ func _report_draw_sources() -> void:
 		var t := 0
 		for si in range(mi.mesh.get_surface_count()):
 			var arr := mi.mesh.surface_get_arrays(si)
+			if arr.size() == 0:
+				tris["EMPTY_ARRAYS"] = int(tris.get("EMPTY_ARRAYS", 0)) + 1
 			if arr.size() > 0 and arr[Mesh.ARRAY_INDEX] != null:
 				t += (arr[Mesh.ARRAY_INDEX] as PackedInt32Array).size() / 3
 			elif arr.size() > 0 and arr[Mesh.ARRAY_VERTEX] != null:
 				t += (arr[Mesh.ARRAY_VERTEX] as PackedVector3Array).size() / 3
 		var nm := String(mi.mesh.resource_path).get_file() if mi.mesh.resource_path != "" else "gen"
 		tris[nm] = int(tris.get(nm, 0)) + t
+		if t > 20000:
+			print("BIGMESH ", mi.name, " tris=", t, " parent=", mi.get_parent().name, " surfaces=", mi.mesh.get_surface_count())
 	for nd in find_children("*", "MultiMeshInstance3D", true, false):
 		var mmi := nd as MultiMeshInstance3D
 		if mmi == null or not mmi.visible or mmi.multimesh == null:
@@ -229,8 +238,19 @@ func _report_draw_sources() -> void:
 				var arr2 := m2.surface_get_arrays(si)
 				if arr2.size() > 0 and arr2[Mesh.ARRAY_INDEX] != null:
 					t2 += (arr2[Mesh.ARRAY_INDEX] as PackedInt32Array).size() / 3
+		var per := 0
+		if m2 != null:
+			for si2 in range(m2.get_surface_count()):
+				var a3 := m2.surface_get_arrays(si2)
+				if a3.size() > 0 and a3[Mesh.ARRAY_INDEX] != null:
+					per += (a3[Mesh.ARRAY_INDEX] as PackedInt32Array).size() / 3
+		print("MMDETAIL node=", mmi.name, " instances=", mmi.multimesh.instance_count, " tris_per=", per, " total=", per * mmi.multimesh.instance_count, " visible=", mmi.visible)
 		var nm2 := "mm:" + (String(m2.resource_path).get_file() if m2 != null and m2.resource_path != "" else "gen")
 		tris[nm2] = int(tris.get(nm2, 0)) + t2 * mmi.multimesh.instance_count
+	var total := 0
+	for k in tris:
+		total += int(tris[k])
+	print("TRI_TOTAL ", total)
 	var keys := tris.keys()
 	keys.sort_custom(func(a, b): return int(tris[a]) > int(tris[b]))
 	var top := ""
