@@ -1856,7 +1856,20 @@ func _cull_physics(delta: float) -> void:
 		elif not far and rb.freeze:
 			rb.freeze = false
 
+## Boot diagnostics: a web tab that freezes with a dead console tells us nothing, so the
+## first frames print a timestamp. If FRAME 1 never appears the block is in _ready; if it
+## appears and nothing follows, the block is inside the first rendered frame.
+var _frame_n := 0
+var _t0 := 0
+
 func _process(_delta: float) -> void:
+	_frame_n += 1
+	if _t0 == 0:
+		_t0 = Time.get_ticks_msec()
+	if _frame_n <= 5 or _frame_n % 60 == 0:
+		print("FRAME ", _frame_n, " ms=", Time.get_ticks_msec() - _t0)
+	if _frame_n > 3000:
+		set_process(false)
 	_cull_physics(_delta)
 	_heat_tick(_delta)
 	if day_night and hud:
