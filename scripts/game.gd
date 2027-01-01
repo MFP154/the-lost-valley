@@ -1860,18 +1860,22 @@ func _cull_physics(delta: float) -> void:
 ## first frames print a timestamp. If FRAME 1 never appears the block is in _ready; if it
 ## appears and nothing follows, the block is inside the first rendered frame.
 var _frame_n := 0
+var _logic_ms := 0.0
 var _t0 := 0
 
 func _process(_delta: float) -> void:
 	_frame_n += 1
+	var _logic0 := Time.get_ticks_usec()
 	if _t0 == 0:
 		_t0 = Time.get_ticks_msec()
 	if _frame_n <= 5 or _frame_n % 60 == 0:
-		print("FRAME ", _frame_n, " ms=", Time.get_ticks_msec() - _t0)
+		print("FRAME ", _frame_n, " ms=", Time.get_ticks_msec() - _t0, " delta=%.2f" % _delta, " fps=%.2f" % Engine.get_frames_per_second(), " proc=%.1fms phys=%.1fms" % [Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0, Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0])
 	if _frame_n == 1:
 		print("P1 game._process start")
 	if _frame_n > 3000:
 		set_process(false)
+	if _frame_n <= 5:
+		_logic_ms = (Time.get_ticks_usec() - _logic0) / 1000.0
 	_cull_physics(_delta)
 	if _frame_n == 1:
 		print("P2 after cull")
