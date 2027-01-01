@@ -1869,7 +1869,7 @@ func _process(_delta: float) -> void:
 	if _t0 == 0:
 		_t0 = Time.get_ticks_msec()
 	if _frame_n <= 5 or _frame_n % 60 == 0:
-		print("FRAME ", _frame_n, " ms=", Time.get_ticks_msec() - _t0, " delta=%.2f" % _delta, " fps=%.2f" % Engine.get_frames_per_second(), " proc=%.1fms phys=%.1fms" % [Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0, Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0])
+		print("FRAME ", _frame_n, " ms=", Time.get_ticks_msec() - _t0, " delta=%.2f" % _delta, " fps=%.2f" % Engine.get_frames_per_second(), " proc=%.1fms phys=%.1fms draws=%d objs=%d prims=%d" % [Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0, Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0, int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)), int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)), int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))])
 	if _frame_n == 1:
 		print("P1 game._process start")
 	if _frame_n > 3000:
