@@ -1,0 +1,40 @@
+# Godot
+.godot/
+build/
+*.tmp
+*.translation
+
+# Build products and local saves
+build/windows/
+build/android/
+build/web/
+*.exe
+*.apk
+*.pck
+*.wasm
+*.zip
+
+# --- Mixamo-derived animation and character assets -------------------------------
+# Adobe's Mixamo licence lets a project use these animations and characters, but it
+# does not let the files themselves be redistributed. They stay on the build machine
+# and are NOT part of this repository. The game still builds and runs from source;
+# the characters fall back to placeholder bodies when the files are absent.
+assets/*.fbx
+assets/cross.*
+assets/dying.*
+assets/punching.*
+assets/adam_*
+assets/pete_*
+assets/daniel_*
+assets/lewis_*
+assets/martha_*
+assets/south_*
+assets/swat_*
+
+# The published web build under docs/ is part of the repo: it is what the play link
+# serves. It is a build, not raw asset files, and it carries the animation data baked
+# into the pack exactly as an APK does.
+!docs/
+!docs/index.pck
+!docs/index.wasm
+!docs/index.js
