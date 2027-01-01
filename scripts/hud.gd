@@ -1,4 +1,5 @@
 extends CanvasLayer
+var _dbg_once := false
 ## HUD + touch controls + document panel. Built in code so the scene tree stays small.
 
 var font: FontFile
@@ -807,6 +808,9 @@ func _input(event: InputEvent) -> void:
 				p.look_input += delta
 
 func _process(delta: float) -> void:
+	if not _dbg_once:
+		_dbg_once = true
+		print("NODE1 hud")
 	TouchState.touch_active = _joy_index != -1
 	var p := get_tree().get_first_node_in_group("player")
 	if p:

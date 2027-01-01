@@ -1868,13 +1868,21 @@ func _process(_delta: float) -> void:
 		_t0 = Time.get_ticks_msec()
 	if _frame_n <= 5 or _frame_n % 60 == 0:
 		print("FRAME ", _frame_n, " ms=", Time.get_ticks_msec() - _t0)
+	if _frame_n == 1:
+		print("P1 game._process start")
 	if _frame_n > 3000:
 		set_process(false)
 	_cull_physics(_delta)
+	if _frame_n == 1:
+		print("P2 after cull")
 	_heat_tick(_delta)
+	if _frame_n == 1:
+		print("P3 after heat")
 	if day_night and hud:
 		hud.set_clock(day_night.clock_text())
 	_music_for_stage(_delta)
+	if _frame_n == 1:
+		print("P4 after music")
 	_chapter_thirteen_tick()
 	_chapter_fourteen_tick(_delta)
 	_finale_tick(_delta)

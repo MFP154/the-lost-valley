@@ -1,4 +1,5 @@
 extends Node
+var _dbg_once := false
 ## Day/night cycle for THE LOST VALLEY.
 ##
 ## One in-game day is DAY_SECONDS of real time (24 real minutes = 24 in-game hours,
@@ -49,6 +50,9 @@ func setup() -> void:
 	apply()
 
 func _process(delta: float) -> void:
+	if not _dbg_once:
+		_dbg_once = true
+		print("NODE1 day_night")
 	if not running:
 		return
 	var before := hour
