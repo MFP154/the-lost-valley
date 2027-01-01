@@ -23,6 +23,7 @@ var _env: Environment = null
 ## the mobile profile is a rendering budget, not a different game: it only ever switches
 ## on where OS.has_feature("mobile") is true, so a desktop run keeps every setting below
 var mobile_profile := false
+var _mob_shadow_trim := false
 const MOBILE_FAR := 140.0
 
 func _ready() -> void:
@@ -1893,6 +1894,18 @@ var _t0 := 0
 
 func _process(_delta: float) -> void:
 	_frame_n += 1
+	if mobile_profile and not _mob_shadow_trim and _frame_n > 2:
+		_mob_shadow_trim = true
+		var trimmed := 0
+		for gi in world.find_children("*", "GeometryInstance3D", true, false):
+			var g2 := gi as GeometryInstance3D
+			var gnm := String(g2.name).to_lower()
+			# grass, reeds, pebbles and undergrowth throw a shadow nobody can find, but every
+			# one of them was drawn a second time into the shadow map
+			if gnm.contains("grass") or gnm.contains("reed") or gnm.contains("pebble") or gnm.contains("undergrowth"):
+				g2.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				trimmed += 1
+		print("MOBILE shadow trim nodes=", trimmed)
 	if mobile_profile:
 		var mcam := get_viewport().get_camera_3d()
 		if mcam != null and not is_equal_approx(mcam.far, MOBILE_FAR):
