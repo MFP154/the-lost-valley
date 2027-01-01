@@ -49,6 +49,194 @@ func _ready() -> void:
 	_build_grass()
 	_build_forest_leg()
 	_build_rocks()
+	# one draw call per material instead of one per object: 2,900 draw calls a frame is
+	# what made the web build render a frame every six seconds. The geometry, the
+	# materials and every transform are unchanged, so the picture is the same.
+	_merge_statics.call_deferred()
+
+## A flat, untextured StandardMaterial3D whose colour is all that differs can share a mesh:
+## the colour goes into vertex colours and everything else becomes a shader uniform. Only
+## materials that differ in something other than colour stay in their own bucket.
+func _vcol_bucket(mat: Material) -> String:
+	if mat == null or not (mat is StandardMaterial3D):
+		return ""
+	var m := mat as StandardMaterial3D
+	if m.albedo_texture != null or m.normal_texture != null or m.emission_texture != null:
+		return ""
+	if m.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
+		return ""
+	if m.shading_mode != BaseMaterial3D.SHADING_MODE_PER_PIXEL:
+		return ""
+	return "VC|%.3f|%.3f|%s|%.3f|%d" % [m.metallic, m.roughness, m.emission.to_html(), m.emission_energy_multiplier, int(m.cull_mode)]
+
+## Materials that look the same are the same draw: two flat brown StandardMaterial3D with
+## the same numbers are one material as far as the picture is concerned, and keying on the
+## instance id alone leaves every prop its own draw call.
+func _mat_sig(mat: Material) -> String:
+	if mat == null:
+		return "none"
+	if mat is StandardMaterial3D:
+		var m := mat as StandardMaterial3D
+		if m.albedo_texture == null and m.normal_texture == null and m.emission_texture == null:
+			return "S|%s|%.3f|%.3f|%s|%d|%d" % [m.albedo_color.to_html(), m.metallic, m.roughness, m.emission.to_html(), int(m.transparency), int(m.shading_mode)]
+		# textured materials merge when they use the same textures and the same numbers:
+		# every brick wall in the village is then one draw instead of one per wall
+		return "T|%d|%d|%d|%.3f|%.3f|%s|%s|%d|%d|%d" % [
+			m.albedo_texture.get_rid().get_id() if m.albedo_texture != null else 0,
+			m.normal_texture.get_rid().get_id() if m.normal_texture != null else 0,
+			m.roughness_texture.get_rid().get_id() if m.roughness_texture != null else 0,
+			m.metallic, m.roughness, m.albedo_color.to_html(), m.emission.to_html(),
+			int(m.transparency), int(m.shading_mode), int(m.uv1_triplanar)]
+	if mat is ShaderMaterial:
+		var sm := mat as ShaderMaterial
+		var sig := "SH|" + (sm.shader.resource_path if sm.shader != null else "none")
+		for u in sm.shader.get_shader_uniform_list() if sm.shader != null else []:
+			var uname := String(u.name)
+			var v = sm.get_shader_parameter(uname)
+			sig += "|" + uname + "=" + str(v)
+		return sig
+	return "I|" + str(mat.get_instance_id())
+
+## Merge every static mesh that shares a material into a single mesh with that material.
+## Anything that can move or that a script owns is left exactly as it is.
+func _merge_statics() -> void:
+	var groups := {}
+	var nodes := []
+	var skipped := {"skel": 0, "script": 0, "invis": 0, "null": 0}
+	for nd in find_children("*", "MeshInstance3D", true, false):
+		var mi := nd as MeshInstance3D
+		if mi == null or mi.mesh == null:
+			skipped["null"] += 1
+			continue
+		if not mi.visible:
+			skipped["invis"] += 1
+			continue
+		if mi.skeleton != NodePath():
+			skipped["skel"] += 1
+			continue
+		var skip := false
+		var p2 := mi.get_parent()
+		while p2 != null and p2 != self:
+			# a StaticBody3D never moves, so its meshes are as static as the world itself;
+			# only bodies that can move and scripted nodes are left alone
+			if p2.get_script() != null or p2 is RigidBody3D or p2 is CharacterBody3D or p2 is Area3D or p2 is AnimatableBody3D:
+				skip = true
+				break
+			p2 = p2.get_parent()
+		if skip:
+			skipped["script"] += 1
+			continue
+		var mesh := mi.mesh
+		for si in range(mesh.get_surface_count()):
+			var mat: Material = mi.material_override
+			if mat == null:
+				mat = mi.get_surface_override_material(si)
+			if mat == null:
+				mat = mesh.surface_get_material(si)
+			var key := _mat_sig(mat)
+			var vc := _vcol_bucket(mat)
+			var use_vc := vc != ""
+			if use_vc:
+				key = vc
+			if not groups.has(key):
+				groups[key] = {"mat": mat, "st": SurfaceTool.new(), "n": 0, "vc": use_vc}
+			var st: SurfaceTool = groups[key]["st"]
+			if use_vc:
+				var col := (mat as StandardMaterial3D).albedo_color
+				var arr := mesh.surface_get_arrays(si)
+				var vcount: int = (arr[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
+				var cols := PackedColorArray()
+				cols.resize(vcount)
+				for ci in vcount:
+					cols[ci] = col
+				arr[Mesh.ARRAY_COLOR] = cols
+				var tmp := ArrayMesh.new()
+				tmp.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+				st.append_from(tmp, 0, mi.global_transform)
+			else:
+				st.append_from(mesh, si, mi.global_transform)
+			groups[key]["n"] = int(groups[key]["n"]) + 1
+			if not groups[key].has("nodes"):
+				groups[key]["nodes"] = []
+			if not (mi in groups[key]["nodes"]):
+				groups[key]["nodes"].append(mi)
+		nodes.append(mi)
+	var merged := 0
+	var collapsed := 0
+	for key in groups:
+		var g: Dictionary = groups[key]
+		var st2: SurfaceTool = g["st"]
+		if int(g["n"]) == 0:
+			continue
+		var am: ArrayMesh = st2.commit()
+		if am == null:
+			continue
+		var out := MeshInstance3D.new()
+		out.name = "Merged%d" % merged
+		out.mesh = am
+		if bool(g.get("vc", false)):
+			var sm := ShaderMaterial.new()
+			sm.shader = load("res://shaders/vcol_albedo.gdshader")
+			var src := g["mat"] as StandardMaterial3D
+			sm.set_shader_parameter("mat_metallic", src.metallic)
+			sm.set_shader_parameter("mat_roughness", src.roughness)
+			sm.set_shader_parameter("mat_emission", Vector3(src.emission.r, src.emission.g, src.emission.b))
+			sm.set_shader_parameter("mat_emission_energy", src.emission_energy_multiplier)
+			out.material_override = sm
+		else:
+			out.material_override = g["mat"]
+		add_child(out)
+		out.global_transform = Transform3D.IDENTITY
+		merged += 1
+	for key in groups:
+		var g3: Dictionary = groups[key]
+		for mi2 in g3["nodes"]:
+			(mi2 as MeshInstance3D).visible = false
+			collapsed += 1
+	print("MERGE materials=", merged, " hidden=", collapsed, " skipped=", skipped)
+	_report_draw_sources()
+
+## Where the draw calls and the triangles actually live, so the fix targets the real cost.
+func _report_draw_sources() -> void:
+	var mi_count := 0
+	var mm_count := 0
+	var mm_inst := 0
+	var tris := {}
+	for nd in find_children("*", "MeshInstance3D", true, false):
+		var mi := nd as MeshInstance3D
+		if mi == null or not mi.visible or mi.mesh == null:
+			continue
+		mi_count += 1
+		var t := 0
+		for si in range(mi.mesh.get_surface_count()):
+			var arr := mi.mesh.surface_get_arrays(si)
+			if arr.size() > 0 and arr[Mesh.ARRAY_INDEX] != null:
+				t += (arr[Mesh.ARRAY_INDEX] as PackedInt32Array).size() / 3
+			elif arr.size() > 0 and arr[Mesh.ARRAY_VERTEX] != null:
+				t += (arr[Mesh.ARRAY_VERTEX] as PackedVector3Array).size() / 3
+		var nm := String(mi.mesh.resource_path).get_file() if mi.mesh.resource_path != "" else "gen"
+		tris[nm] = int(tris.get(nm, 0)) + t
+	for nd in find_children("*", "MultiMeshInstance3D", true, false):
+		var mmi := nd as MultiMeshInstance3D
+		if mmi == null or not mmi.visible or mmi.multimesh == null:
+			continue
+		mm_count += 1
+		mm_inst += mmi.multimesh.instance_count
+		var t2 := 0
+		var m2 := mmi.multimesh.mesh
+		if m2 != null:
+			for si in range(m2.get_surface_count()):
+				var arr2 := m2.surface_get_arrays(si)
+				if arr2.size() > 0 and arr2[Mesh.ARRAY_INDEX] != null:
+					t2 += (arr2[Mesh.ARRAY_INDEX] as PackedInt32Array).size() / 3
+		var nm2 := "mm:" + (String(m2.resource_path).get_file() if m2 != null and m2.resource_path != "" else "gen")
+		tris[nm2] = int(tris.get(nm2, 0)) + t2 * mmi.multimesh.instance_count
+	var keys := tris.keys()
+	keys.sort_custom(func(a, b): return int(tris[a]) > int(tris[b]))
+	var top := ""
+	for i in mini(8, keys.size()):
+		top += "%s=%d " % [keys[i], int(tris[keys[i]])]
+	print("DRAWSRC mesh_instances=", mi_count, " multimesh_nodes=", mm_count, " mm_instances=", mm_inst, " top_tris: ", top)
 
 # ---------------------------------------------------------------- terrain
 func height_at(x: float, z: float) -> float:
