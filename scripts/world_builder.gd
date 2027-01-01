@@ -54,6 +54,74 @@ func _ready() -> void:
 	# materials and every transform are unchanged, so the picture is the same.
 	if OS.get_environment("LV_NOMERGE") == "":
 		_merge_statics.call_deferred()
+	# the mobile profile only: a MultiMesh is culled by the bounds of the whole thing, so a
+	# valley-wide grass mesh draws every blade whenever one blade is on screen
+	if OS.has_feature("mobile") or OS.get_environment("LV_MOBILE") != "":
+		_chunk_multimeshes.call_deferred()
+
+## Split every big MultiMesh into square cells, each its own node with its own visibility
+## range, so whole cells are dropped before they are drawn. The instances themselves never
+## move or change; only which node holds them. The range fades rather than cuts.
+func _chunk_multimeshes() -> void:
+	var made := 0
+	for nd in find_children("*", "MultiMeshInstance3D", true, false):
+		var mmi := nd as MultiMeshInstance3D
+		if mmi == null or mmi.multimesh == null:
+			continue
+		var mm := mmi.multimesh
+		if mm.instance_count < 24:
+			continue
+		var nm := String(mmi.name).to_lower()
+		var rend := 110.0
+		var cell := 45.0
+		if nm.contains("grass") or nm.contains("undergrowth") or nm.contains("reed") or nm.contains("pebble"):
+			# small things go in small cells: a whole 45 m band of grass leaving at once
+			# was visible in the walk test, a 22 m patch is not
+			rend = 70.0
+			cell = 22.5
+		elif nm.contains("rock") or nm.contains("bush"):
+			rend = 85.0
+		var buckets := {}
+		for i in mm.instance_count:
+			var g := mmi.transform * mm.get_instance_transform(i)
+			var key := Vector2i(floori(g.origin.x / cell), floori(g.origin.z / cell))
+			if not buckets.has(key):
+				buckets[key] = []
+			(buckets[key] as Array).append(i)
+		if buckets.size() < 2:
+			mmi.visibility_range_end = rend
+			mmi.visibility_range_end_margin = 10.0
+			mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
+			continue
+		var parent := mmi.get_parent()
+		var has_col := mm.use_colors
+		for key in buckets.keys():
+			var idx: Array = buckets[key]
+			var nmesh := MultiMesh.new()
+			nmesh.transform_format = mm.transform_format
+			nmesh.use_colors = has_col
+			nmesh.mesh = mm.mesh
+			nmesh.instance_count = idx.size()
+			for j in idx.size():
+				var src: int = idx[j]
+				nmesh.set_instance_transform(j, mm.get_instance_transform(src))
+				if has_col:
+					nmesh.set_instance_color(j, mm.get_instance_color(src))
+			var n := MultiMeshInstance3D.new()
+			n.name = "%s_C%d_%d" % [mmi.name, key.x, key.y]
+			n.multimesh = nmesh
+			n.material_override = mmi.material_override
+			n.cast_shadow = mmi.cast_shadow
+			n.visibility_range_end = rend
+			n.visibility_range_end_margin = 10.0
+			# a cell of trees must not ghost: it is drawn or it is not, and the fog
+			# does the softening, because fading a whole cell reads as transparency
+			n.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
+			n.transform = mmi.transform
+			parent.add_child(n)
+			made += 1
+		mmi.queue_free()
+	print("CHUNK multimesh cells=", made)
 
 ## A flat, untextured StandardMaterial3D whose colour is all that differs can share a mesh:
 ## the colour goes into vertex colours and everything else becomes a shader uniform. Only
@@ -104,6 +172,7 @@ func _merge_statics() -> void:
 	var groups := {}
 	var nodes := []
 	var skipped := {"skel": 0, "script": 0, "invis": 0, "null": 0}
+	var script_tally := {}
 	for nd in find_children("*", "MeshInstance3D", true, false):
 		var mi := nd as MeshInstance3D
 		if mi == null or mi.mesh == null:
@@ -116,11 +185,31 @@ func _merge_statics() -> void:
 			skipped["skel"] += 1
 			continue
 		var skip := false
+		var nm := String(mi.name).to_lower()
+		if nm.contains("lamp") or nm.contains("bulb"):
+			skip = true
+		# the crate lid swings open, so it stays its own mesh
+		if nm == "lid":
+			skip = true
 		var p2 := mi.get_parent()
 		while p2 != null and p2 != self:
 			# a StaticBody3D never moves, so its meshes are as static as the world itself;
 			# only bodies that can move and scripted nodes are left alone
-			if p2.get_script() != null or p2 is RigidBody3D or p2 is CharacterBody3D or p2 is Area3D or p2 is AnimatableBody3D:
+			# a scripted parent is not automatically dynamic: the signal beacon only blinks
+			# its lamp and bulb, and the other eighty-odd meshes it carries never move
+			var sc2 = p2.get_script()
+			var sn: String = sc2.resource_path.get_file() if sc2 != null else ""
+			# these scripts never move the meshes they own: the fire only nudges its lights,
+			# the crate only swings its lid, the beacon only blinks its bulb
+			var static_script := sn == "fire_flicker.gd" or sn == "camp_crate.gd"
+			if sc2 != null and not static_script and not (p2.name == "SignalBeacon"):
+				skip = true
+				script_tally[sn] = int(script_tally.get(sn, 0)) + 1
+				break
+			if p2 is RigidBody3D or p2 is CharacterBody3D or p2 is AnimatableBody3D:
+				skip = true
+				break
+			if p2 is Area3D and not static_script:
 				skip = true
 				break
 			p2 = p2.get_parent()
@@ -199,6 +288,10 @@ func _merge_statics() -> void:
 			(mi2 as MeshInstance3D).visible = false
 			collapsed += 1
 	print("MERGE materials=", merged, " hidden=", collapsed, " skipped=", skipped)
+	var tally_keys := script_tally.keys()
+	tally_keys.sort()
+	for k in tally_keys:
+		print("SKIPTALLY ", k, " = ", script_tally[k])
 	_report_draw_sources()
 
 ## Where the draw calls and the triangles actually live, so the fix targets the real cost.
@@ -2313,15 +2406,15 @@ func _build_farms() -> void:
 			_box(p, Vector3(0.1, 0.9, 0.1), Vector3(lx3, h3 - base + 0.45, 3.1), fence, false)
 		p.position = Vector3(plot.x, base, plot.z)
 
-func _merged_cluster(offsets: Array, squash := 0.85) -> ArrayMesh:
+func _merged_cluster(offsets: Array, squash := 0.85, segs := 12, rings := 7) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for o in offsets:
 		var sm := SphereMesh.new()
 		sm.radius = o[0]
 		sm.height = o[0] * 2.0
-		sm.radial_segments = 12
-		sm.rings = 7
+		sm.radial_segments = segs
+		sm.rings = rings
 		var mesh := ArrayMesh.new()
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, sm.get_mesh_arrays())
 		var xf := Transform3D(Basis().scaled(Vector3(1.0, squash, 1.0)), o[1])
@@ -2329,7 +2422,7 @@ func _merged_cluster(offsets: Array, squash := 0.85) -> ArrayMesh:
 			st.append_from(mesh, si, xf)
 	return st.commit()
 
-func _merged_cones(sections: Array) -> ArrayMesh:
+func _merged_cones(sections: Array, segs := 10) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for sec in sections:
@@ -2337,7 +2430,7 @@ func _merged_cones(sections: Array) -> ArrayMesh:
 		cm.top_radius = 0.0
 		cm.bottom_radius = sec[0]
 		cm.height = sec[1]
-		cm.radial_segments = 10
+		cm.radial_segments = segs
 		cm.rings = 1
 		var mesh := ArrayMesh.new()
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, cm.get_mesh_arrays())
@@ -2358,23 +2451,28 @@ func _seat_crown(mesh: ArrayMesh, bottom := 3.25) -> ArrayMesh:
 		st.append_from(mesh, si, Transform3D(Basis(), Vector3(0, shift, 0)))
 	return st.commit()
 
-func _canopy_variants() -> Array:
+const LOD_DIST := 55.0
+
+func _canopy_variants(low := false) -> Array:
 	var variants := []
+	var cs := 6 if low else 12
+	var cr := 4 if low else 7
+	var ks := 5 if low else 10
 	# broadleaf crowns: fewer, larger blobs, squashed so they read as foliage, not balls
 	# crowns are clusters of many small blobs, not one big ball: a few large spheres read
 	# as a beach ball on a stick at any distance
 	variants.append(_seat_crown(_merged_cluster([
 		[1.55, Vector3(0, 3.7, 0)], [1.15, Vector3(1.30, 3.1, 0.40)], [1.10, Vector3(-1.20, 3.2, -0.45)],
 		[0.95, Vector3(0.20, 4.6, 1.05)], [0.80, Vector3(-0.55, 4.3, 0.95)], [0.72, Vector3(0.95, 4.4, -0.75)],
-		[0.62, Vector3(-1.35, 4.0, 0.60)], [0.55, Vector3(1.55, 3.9, -0.30)]], 0.74)))
+		[0.62, Vector3(-1.35, 4.0, 0.60)], [0.55, Vector3(1.55, 3.9, -0.30)]], 0.74, cs, cr)))
 	variants.append(_seat_crown(_merged_cluster([
 		[1.30, Vector3(0, 3.5, 0)], [1.05, Vector3(0.70, 4.3, 0.30)], [0.95, Vector3(-0.60, 4.1, -0.40)],
 		[0.85, Vector3(0.10, 5.2, 0.20)], [0.70, Vector3(0.95, 3.6, -0.55)], [0.62, Vector3(-1.05, 3.5, 0.35)],
-		[0.55, Vector3(0.35, 5.7, -0.25)]], 0.80)))
+		[0.55, Vector3(0.35, 5.7, -0.25)]], 0.80, cs, cr)))
 	variants.append(_seat_crown(_merged_cluster([
 		[1.45, Vector3(0, 3.2, 0)], [1.20, Vector3(1.55, 2.9, 0.20)], [1.10, Vector3(-1.45, 3.0, -0.30)],
 		[0.80, Vector3(0.30, 4.1, 1.05)], [0.70, Vector3(-0.80, 3.9, 0.85)], [0.60, Vector3(1.20, 3.9, -0.85)],
-		[0.55, Vector3(-0.35, 4.5, -0.90)]], 0.72)))
+		[0.55, Vector3(-0.35, 4.5, -0.90)]], 0.72, cs, cr)))
 	# conifers: three stacked cones read as a party hat. A fir is 6-7 overlapping skirts
 	# that step in as they climb, each one a little off-centre, so the silhouette has a
 	# ragged edge instead of two straight lines.
@@ -2382,15 +2480,15 @@ func _canopy_variants() -> Array:
 		[1.78, 1.95, Vector3(0.02, 2.80, -0.01)], [1.62, 1.85, Vector3(-0.04, 3.66, 0.03)],
 		[1.44, 1.75, Vector3(0.05, 4.50, 0.02)], [1.22, 1.62, Vector3(-0.03, 5.34, -0.05)],
 		[0.96, 1.46, Vector3(0.04, 6.14, 0.04)], [0.70, 1.30, Vector3(-0.02, 6.94, 0.01)],
-		[0.42, 1.16, Vector3(0.01, 7.72, -0.02)]])))
+		[0.42, 1.16, Vector3(0.01, 7.72, -0.02)]], ks)))
 	variants.append(_seat_crown(_merged_cones([
 		[1.92, 1.72, Vector3(-0.03, 2.72, 0.02)], [1.70, 1.70, Vector3(0.04, 3.52, -0.03)],
 		[1.44, 1.66, Vector3(-0.02, 4.30, 0.04)], [1.14, 1.58, Vector3(0.03, 5.08, -0.02)],
-		[0.82, 1.44, Vector3(-0.04, 5.84, 0.03)], [0.46, 1.30, Vector3(0.02, 6.58, 0.01)]])))
+		[0.82, 1.44, Vector3(-0.04, 5.84, 0.03)], [0.46, 1.30, Vector3(0.02, 6.58, 0.01)]], ks)))
 	variants.append(_seat_crown(_merged_cones([
 		[2.15, 2.10, Vector3(0.03, 2.60, -0.03)], [1.82, 1.95, Vector3(-0.05, 3.55, 0.04)],
 		[1.44, 1.80, Vector3(0.04, 4.46, 0.02)], [1.02, 1.62, Vector3(-0.02, 5.32, -0.04)],
-		[0.56, 1.42, Vector3(0.02, 6.12, 0.03)]])))
+		[0.56, 1.42, Vector3(0.02, 6.12, 0.03)]], ks)))
 	return variants
 
 var tree_spots: Array[Vector3] = []
@@ -2473,26 +2571,37 @@ func _build_forest() -> void:
 	trunks.name = "TreeTrunks"
 	add_child(trunks)
 
+	# the same crown at two tessellations: the blobs stay where they are and keep their
+	# colour, only the sphere segments drop. Trees beyond LOD_DIST use the coarse one, so
+	# the silhouette and the species are unchanged and nothing pops at a fixed distance
 	var canopies := _canopy_variants()
+	var canopies_lo := _canopy_variants(true)
 	var leaf_mat := _mat("leaf", Color(0.20, 0.34, 0.18), 0.95)
-	for v in canopies.size():
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.mesh = canopies[v]
-		mm.use_colors = true
-		var mine: Array[Transform3D] = []
-		for i in transforms.size():
-			if i % canopies.size() == v:
-				mine.append(transforms[i])
-		mm.instance_count = mine.size()
-		for i in mine.size():
-			mm.set_instance_color(i, Color(1, 1, 1).lerp(Color(0.74, 0.88, 0.70), rng.randf()))
-			mm.set_instance_transform(i, mine[i])
-		var mmi := MultiMeshInstance3D.new()
-		mmi.name = "TreeCanopy%d" % v
-		mmi.multimesh = mm
-		mmi.material_override = leaf_mat
-		add_child(mmi)
+	for pass_i in 2:
+		var set_mesh: Array = canopies if pass_i == 0 else canopies_lo
+		for v in set_mesh.size():
+			var mm := MultiMesh.new()
+			mm.transform_format = MultiMesh.TRANSFORM_3D
+			mm.mesh = set_mesh[v]
+			mm.use_colors = true
+			var mine: Array[Transform3D] = []
+			for i in transforms.size():
+				if i % canopies.size() != v:
+					continue
+				var far := Vector2(transforms[i].origin.x - VILLAGE_CENTER.x, transforms[i].origin.z - VILLAGE_CENTER.z).length() >= LOD_DIST
+				if far == (pass_i == 1):
+					mine.append(transforms[i])
+			if mine.is_empty():
+				continue
+			mm.instance_count = mine.size()
+			for i in mine.size():
+				mm.set_instance_color(i, Color(1, 1, 1).lerp(Color(0.74, 0.88, 0.70), rng.randf()))
+				mm.set_instance_transform(i, mine[i])
+			var mmi := MultiMeshInstance3D.new()
+			mmi.name = "TreeCanopy%d%s" % [v, "" if pass_i == 0 else "Lo"]
+			mmi.multimesh = mm
+			mmi.material_override = leaf_mat
+			add_child(mmi)
 
 func _build_bushes() -> void:
 	var bush_mesh := _merged_cluster([
@@ -2847,7 +2956,8 @@ func _build_forest_leg() -> void:
 	add_child(sign_note)
 
 func _densify_forest(camp: Vector3, path: Array) -> void:
-	var canopies := _canopy_variants()
+	# the far forest leg is a mass on the horizon: same species and colour, coarse mesh
+	var canopies := _canopy_variants(true)
 	var leaf := _mat("leaf", Color(0.20, 0.34, 0.18), 0.95)
 	var trunk_mesh := CylinderMesh.new()
 	trunk_mesh.top_radius = 0.15

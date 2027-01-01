@@ -15,42 +15,46 @@ func _ready() -> void:
 	gold.albedo_color = Color(0.95, 0.80, 0.34)
 	gold.metallic = 0.75
 	gold.roughness = 0.28
+	# one merged mesh for the gold and one for the leather: same pile, 2 draws instead of up to 8
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for i in range(maxi(3, count)):
-		var coin := MeshInstance3D.new()
 		var cyl := CylinderMesh.new()
 		cyl.top_radius = 0.085
 		cyl.bottom_radius = 0.085
 		cyl.height = 0.020
-		coin.mesh = cyl
-		coin.material_override = gold
-		# a handful scattered where the purse fell, not a neat stack
+		cyl.radial_segments = 12
+		cyl.rings = 1
 		var a := float(i) * 2.1
 		var r := 0.14 + 0.05 * float(i % 3)
-		coin.position = Vector3(cos(a) * r, 0.011 + float(i % 3) * 0.022, sin(a) * r)
-		coin.rotation.y = float(i) * 0.7
-		_mesh.add_child(coin)
+		var pos := Vector3(cos(a) * r, 0.011 + float(i % 3) * 0.022, sin(a) * r)
+		st.append_from(cyl, 0, Transform3D(Basis(Vector3.UP, float(i) * 0.7), pos))
+	var coin := MeshInstance3D.new()
+	coin.mesh = st.commit()
+	coin.material_override = gold
+	_mesh.add_child(coin)
 	# the purse the coins spilled out of, so the pile reads at a distance
 	var leather := StandardMaterial3D.new()
 	leather.albedo_color = Color(0.36, 0.22, 0.12)
 	leather.roughness = 0.85
-	var pouch := MeshInstance3D.new()
+	var lt := SurfaceTool.new()
+	lt.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var sph := SphereMesh.new()
 	sph.radius = 0.13
 	sph.height = 0.26
-	pouch.mesh = sph
-	pouch.material_override = leather
-	pouch.position = Vector3(0.0, 0.10, -0.02)
-	pouch.scale = Vector3(1.0, 0.82, 0.9)
-	_mesh.add_child(pouch)
-	var tie := MeshInstance3D.new()
+	sph.radial_segments = 12
+	sph.rings = 6
+	lt.append_from(sph, 0, Transform3D(Basis().scaled(Vector3(1.0, 0.82, 0.9)), Vector3(0.0, 0.10, -0.02)))
 	var tor := TorusMesh.new()
 	tor.inner_radius = 0.045
 	tor.outer_radius = 0.062
-	tie.mesh = tor
-	tie.material_override = leather
-	tie.position = Vector3(0.0, 0.19, -0.02)
-	tie.rotation.x = PI * 0.5
-	_mesh.add_child(tie)
+	tor.rings = 12
+	tor.ring_segments = 6
+	lt.append_from(tor, 0, Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(0.0, 0.19, -0.02)))
+	var pouch := MeshInstance3D.new()
+	pouch.mesh = lt.commit()
+	pouch.material_override = leather
+	_mesh.add_child(pouch)
 	var cs := CollisionShape3D.new()
 	var sh := SphereShape3D.new()
 	sh.radius = 1.1

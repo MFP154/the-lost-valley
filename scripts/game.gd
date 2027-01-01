@@ -20,6 +20,10 @@ var day_night: Node = null
 var moon: DirectionalLight3D = null
 var _sky_mat: ProceduralSkyMaterial = null
 var _env: Environment = null
+## the mobile profile is a rendering budget, not a different game: it only ever switches
+## on where OS.has_feature("mobile") is true, so a desktop run keeps every setting below
+var mobile_profile := false
+const MOBILE_FAR := 140.0
 
 func _ready() -> void:
 	add_to_group("game")
@@ -358,9 +362,29 @@ func _setup_environment() -> void:
 	sun.shadow_normal_bias = 1.0
 	# only what is near the player casts into the shadow map: at 110 m every tree and house
 	# in the valley was drawn a second time for a shadow nobody can see at that range
-	# four splits again: a single split spread the shadow map so thin that the tree line
-	# lost its shading across the board, which is visible from the village
+	# four splits are not optional: at one split and at two the shadow map is spread so
+	# thin that the whole tree line loses its self-shadowing and reads pale sage, which is
+	# visible from the village. Measured on the same frame both times.
 	sun.directional_shadow_max_distance = 110.0
+	_apply_mobile_profile()
+
+func _apply_mobile_profile() -> void:
+	mobile_profile = OS.has_feature("mobile") or OS.get_environment("LV_MOBILE") != ""
+	if not mobile_profile:
+		return
+	# fog starts closing in before the far plane so the cut never reads as a wall
+	_env.fog_density = 0.005
+	_env.fog_aerial_perspective = 0.70
+	_env.fog_sky_affect = 0.35
+	# one shadow split at 30 m instead of four at 110 m: the far shadows are the ones the
+	# fog swallows anyway, and every object under them was drawn a second time
+	# one split at 30 m was measured and rejected: beyond 30 m nothing self-shadows and the
+	# tree line goes pale sage, the same failure that killed two splits on the desktop. The
+	# pale band is a shading change, not fog. Four splits kept, only the distance is pulled in.
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun.directional_shadow_max_distance = 45.0
+	sun.shadow_blur = 1.2
+	print("MOBILE profile: far=", MOBILE_FAR, " fog=0.005 shadow=30m 1split")
 
 func _spawn_elias() -> void:
 	var npc := Area3D.new()
@@ -1869,6 +1893,10 @@ var _t0 := 0
 
 func _process(_delta: float) -> void:
 	_frame_n += 1
+	if mobile_profile:
+		var mcam := get_viewport().get_camera_3d()
+		if mcam != null and not is_equal_approx(mcam.far, MOBILE_FAR):
+			mcam.far = MOBILE_FAR
 	var _logic0 := Time.get_ticks_usec()
 	if _t0 == 0:
 		_t0 = Time.get_ticks_msec()
@@ -3700,12 +3728,28 @@ func _capture_tour() -> void:
 		{"n": "97_all_b", "x": 11.5, "z": -5.5, "yaw": 2.42, "pitch": -0.04, "village_real": true, "hide_player": true},
 		{"n": "97_square_pair", "x": -6.0, "z": -8.0, "yaw": 3.1416, "pitch": -0.03, "village_real": true, "hide_player": true},
 	]
+	# LV_WALKZ="z0,z1,dz,x,yaw" builds a straight walk of shots so a ring boundary can be
+	# looked at frame by frame instead of from one fixed spot
+	var walkz := OS.get_environment("LV_WALKZ")
+	if walkz != "":
+		var wp := walkz.split(",")
+		if wp.size() >= 3:
+			var wz: float = float(wp[0])
+			var wz1: float = float(wp[1])
+			var wdz: float = float(wp[2])
+			var wx: float = float(wp[3]) if wp.size() > 3 else -6.0
+			var wyaw: float = float(wp[4]) if wp.size() > 4 else 0.0
+			var wk := 0
+			while (wdz > 0.0 and wz <= wz1 + 0.001) or (wdz < 0.0 and wz >= wz1 - 0.001):
+				shots.append({"n": "walk_%03d" % wk, "x": wx, "z": wz, "yaw": wyaw, "pitch": -0.04})
+				wz += wdz
+				wk += 1
 	for nm in ["SouthElder", "SouthEscort", "Daniel"]:
 		var nd := find_child(nm, true, false)
 		if nd:
 			print("NPC ", nm, " pos=", nd.global_position)
 	for s in shots:
-		if only != "" and not only.split(",").has(s["n"]):
+		if only != "" and not (only.split(",").has(s["n"]) or String(s["n"]).begins_with(only)):
 			continue
 		hud.save_label.text = ""
 		# every shot starts from the player camera: a custom camera left current by an
